@@ -22,6 +22,8 @@ const STATE_FILE = '/tmp/owner_cloud_state.json';
 const BOT_VERSION = registerSystemCommands.BOT_VERSION || '1.1.0.0v';
 let memState = null;
 
+const MAINTENANCE_MSG = 'אני כרגע בתחזוקה ושיפוצים🛠️ לפניות למתכנת: @Dov_Prince_the_movies';
+
 function defaultState() {
   return {
     groups: {},
@@ -29,6 +31,7 @@ function defaultState() {
     wizards: {},
     globalBanned: [],
     maintenance: false,
+    maintenanceCommands: [],
     liveChatTarget: null,
     lastVersion: null
   };
@@ -58,6 +61,7 @@ async function getState() {
         wizards: redisData.wizards || {},
         globalBanned: redisData.globalBanned || [],
         maintenance: Boolean(redisData.maintenance),
+        maintenanceCommands: Array.isArray(redisData.maintenanceCommands) ? redisData.maintenanceCommands : [],
         liveChatTarget: redisData.liveChatTarget || null,
         lastVersion: redisData.lastVersion || null
       };
@@ -167,8 +171,11 @@ function buildOwnerPanel(s) {
     `• קבוצות: ${Object.keys(s.groups).length}\n` +
     `• סה"כ משתמשים: ${uList.length} (היום: ${todayU})\n` +
     `• כתיבה חיה: ${s.liveChatTarget || 'כבוי'}\n` +
-    `• תחזוקה: ${s.maintenance ? 'פעיל 🔴' : 'כבוי 🟢'}`;
+    `• תחזוקה מלאה: ${s.maintenance ? 'פעיל 🔴' : 'כבוי 🟢'}
+` +
+    `• פקודות בתחזוקה: ${(s.maintenanceCommands || []).length ? (s.maintenanceCommands || []).map((c) => '/' + c).join(', ') : 'אין'}`;
 
+  const mcCount = (s.maintenanceCommands || []).length;
   const reply_markup = {
     inline_keyboard: [
       [{ text: '📋 כל הפקודות של הבוט (מה לכתוב ומה ישיב)', callback_data: 'cexp_page_0' }],
@@ -178,10 +185,34 @@ function buildOwnerPanel(s) {
       [{ text: `🚀 שלח הודעת עדכון ${BOT_VERSION} לכולם`, callback_data: 'own_announce_ver' }],
       [{ text: '🏢 רשימת קבוצות וקישורים', callback_data: 'own_groups' }, { text: '👥 משתמשי הבוט', callback_data: 'own_users' }],
       [{ text: '💬 כתיבה חיה לקבוצה', callback_data: 'own_groups' }, { text: '🛑 עצור כתיבה חיה', callback_data: 'own_livechat_stop' }],
-      [{ text: mBtn, callback_data: 'own_toggle_maint' }, { text: '📖 מדריך פקודות יוצר', callback_data: 'own_help' }]
+      [{ text: mBtn, callback_data: 'own_toggle_maint' }, { text: `🛠️ תחזוקה לפקודות (${mcCount})`, callback_data: 'own_maint_cmds' }],
+      [{ text: '📖 מדריך פקודות יוצר', callback_data: 'own_help' }]
     ]
   };
   return { text, reply_markup };
+}
+
+function buildMaintCmdsPanel(s) {
+  const cmds = Array.isArray(s.maintenanceCommands) ? s.maintenanceCommands : [];
+  const listTxt = cmds.length
+    ? cmds.map((c, i) => `${i + 1}. \`/${c}\``).join('\n')
+    : 'אין כרגע פקודות ספציפיות בתחזוקה.';
+  const text =
+    `🛠️ *ניהול תחזוקה לפקודות ספציפיות*\n` +
+    `📌 *תחזוקה מלאה לבוט:* ${s.maintenance ? 'פעילה 🔴' : 'כבויה 🟢'}\n\n` +
+    `📋 *פקודות שנמצאות כרגע בתחזוקה (${cmds.length}):*\n${listTxt}\n\n` +
+    `💡 ניתן להוסיף כמה פקודות שתרצה בלי להשפיע על שאר הבוט, או להשתמש בפקודה \`/owner_maint_cmd add ban mute\`.`;
+  const rows = [
+    [{ text: '➕ הוסף פקודות לתחזוקה', callback_data: 'own_maint_cmd_add' }]
+  ];
+  for (const c of cmds.slice(0, 15)) {
+    rows.push([{ text: `🔓 הסר /${c} מתחזוקה`, callback_data: `own_maint_cmd_del_${c}` }]);
+  }
+  if (cmds.length) {
+    rows.push([{ text: '🧹 שחרר את כל הפקודות מתחזוקה', callback_data: 'own_maint_cmd_clear' }]);
+  }
+  rows.push([{ text: '👑 חזרה לפאנל היוצר', callback_data: 'own_panel' }]);
+  return { text, reply_markup: { inline_keyboard: rows } };
 }
 
 const WIZARD_STEP1_TEXT =
@@ -277,13 +308,47 @@ if (bot) {
         await saveState(s);
       }
 
-      if (s.maintenance && !isCreator(ctx)) return;
+      // תיעוד אוטומטי של חברי קבוצה לצורך פקודת התיוג של היוצר (/tagall)
+      if (ctx.chat && ['group', 'supergroup'].includes(ctx.chat.type) && ctx.from && !ctx.from.is_bot) {
+        try {
+          const gMemData = await getGroupData(ctx.chat.id);
+          gMemData.knownMembers = gMemData.knownMembers && typeof gMemData.knownMembers === 'object' ? gMemData.knownMembers : {};
+          const mUid = String(ctx.from.id);
+          const mName = `${ctx.from.first_name || ''} ${ctx.from.last_name || ''}`.trim() || 'חבר';
+          const mUser = ctx.from.username || '';
+          const prevM = gMemData.knownMembers[mUid];
+          if (!prevM || prevM.name !== mName || prevM.username !== mUser) {
+            gMemData.knownMembers[mUid] = { id: ctx.from.id, name: mName, username: mUser };
+            await saveGroupData(ctx.chat.id, gMemData);
+          }
+        } catch (e) {}
+      }
 
       const uid = ctx.from ? String(ctx.from.id) : null;
       const text = ctx.message?.text?.trim();
       const isPrivate = ctx.chat?.type === 'private';
       const wiz = isPrivate && uid ? s.wizards[uid] : null;
       const cmd = text ? text.split(/\s+/)[0].split('@')[0].toLowerCase() : '';
+
+      // מצב תחזוקה מלאה לכל הבוט
+      if (s.maintenance && !isCreator(ctx)) {
+        if (cmd.startsWith('/')) {
+          return await ctx.reply(MAINTENANCE_MSG);
+        }
+        if (ctx.callbackQuery) {
+          await ctx.answerCbQuery(MAINTENANCE_MSG, { show_alert: true }).catch(() => {});
+          return;
+        }
+        return;
+      }
+
+      // מצב תחזוקה לפקודות ספציפיות בלבד
+      if (!isCreator(ctx) && cmd.startsWith('/')) {
+        const cleanCmd = cmd.replace(/^\//, '');
+        if (Array.isArray(s.maintenanceCommands) && s.maintenanceCommands.includes(cleanCmd)) {
+          return await ctx.reply(MAINTENANCE_MSG);
+        }
+      }
 
       if (isPrivate && cmd === '/cancel') {
         if (wiz) {
@@ -316,6 +381,21 @@ if (bot) {
           let uc = 0;
           for (const u of Object.keys(s.users)) { try { await safeSendRich(ctx.telegram, u, text); uc++; } catch (e) {} }
           return await ctx.reply(`✉️ ההודעה נשלחה בפרטי ל-${uc} משתמשי הבוט!`);
+        }
+
+        if (isCreator(ctx) && wiz.step === 'owner_maint_cmd_add') {
+          delete s.wizards[uid];
+          const toAdd = text.split(/[\s,]+/).map((x) => x.replace(/^\//, '').trim().toLowerCase()).filter(Boolean);
+          s.maintenanceCommands = Array.isArray(s.maintenanceCommands) ? s.maintenanceCommands : [];
+          for (const c of toAdd) {
+            if (!s.maintenanceCommands.includes(c)) s.maintenanceCommands.push(c);
+          }
+          await saveState(s);
+          const mp = buildMaintCmdsPanel(s);
+          return await ctx.reply(`✅ נוספו לתחזוקה: ${toAdd.map((c) => '/' + c).join(', ')}\n\n${mp.text}`, {
+            parse_mode: 'Markdown',
+            reply_markup: mp.reply_markup
+          });
         }
 
         // שלב כתיבת הפידבק בדירוג הבוט
@@ -528,6 +608,92 @@ if (bot) {
     await ctx.reply(`✅ החסימה הגלובלית של ${uid} הוסרה.`);
   });
 
+  // פקודת יוצר הבוט לתיוג כל המשתתפים בקבוצה
+  bot.command(['tagall', 'owner_tagall'], async (ctx) => {
+    if (!isCreator(ctx)) return;
+    if (!ctx.chat || !['group', 'supergroup'].includes(ctx.chat.type)) {
+      return ctx.reply('⚠️ יש להריץ את הפקודה /tagall בתוך קבוצה.');
+    }
+    const cid = ctx.chat.id;
+    const customMsg = (ctx.message.text || '').replace(/^\/(tagall|owner_tagall)(@\S+)?\s*/i, '').trim();
+    const membersMap = new Map();
+
+    // 1. מנהלי הקבוצה בזמן אמת מטלגרם
+    const admins = await ctx.telegram.getChatAdministrators(cid).catch(() => []);
+    for (const a of admins) {
+      if (a?.user && !a.user.is_bot) {
+        membersMap.set(String(a.user.id), {
+          id: a.user.id,
+          name: `${a.user.first_name || ''} ${a.user.last_name || ''}`.trim() || 'חבר'
+        });
+      }
+    }
+
+    // 2. כל חברי הקבוצה שתועדו בקבוצה (knownMembers + userStats)
+    const gData = await getGroupData(cid);
+    for (const [k, v] of Object.entries(gData.knownMembers || {})) {
+      if (v && v.id && !membersMap.has(String(k))) {
+        membersMap.set(String(k), { id: v.id, name: v.name || 'חבר' });
+      }
+    }
+    for (const [k, v] of Object.entries(gData.adv?.userStats || {})) {
+      if (k && /^\d+$/.test(String(k)) && !membersMap.has(String(k))) {
+        membersMap.set(String(k), { id: Number(k), name: v?.name || 'חבר' });
+      }
+    }
+
+    const allMembers = Array.from(membersMap.values());
+    if (!allMembers.length) {
+      return ctx.reply('📭 לא נמצאו עדיין משתתפים מתועדים בקבוצה לתיוג.');
+    }
+
+    const escHtml = (str) => String(str || '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const header = customMsg ? `📣 <b>${escHtml(customMsg)}</b>\n\n` : `📣 <b>קריאה לכל חברי הקבוצה (${allMembers.length}):</b>\n\n`;
+    const chunkSize = 8;
+    for (let i = 0; i < allMembers.length; i += chunkSize) {
+      const slice = allMembers.slice(i, i + chunkSize);
+      const mentions = slice.map((m) => `<a href="tg://user?id=${m.id}">${escHtml(m.name)}</a>`).join(' • ');
+      const body = i === 0 ? `${header}${mentions}` : mentions;
+      await ctx.telegram.sendMessage(cid, body, { parse_mode: 'HTML', disable_web_page_preview: true }).catch(() => {});
+      if (i + chunkSize < allMembers.length) {
+        await new Promise((r) => setTimeout(r, 350));
+      }
+    }
+  });
+
+  // פקודת יוצר לניהול תחזוקה לפקודות ספציפיות
+  bot.command(['owner_maint_cmd', 'maint_cmd'], async (ctx) => {
+    if (!isCreator(ctx)) return;
+    const parts = (ctx.message.text || '').trim().split(/\s+/).slice(1);
+    const s = await getState();
+    s.maintenanceCommands = Array.isArray(s.maintenanceCommands) ? s.maintenanceCommands : [];
+
+    if (!parts.length || parts[0].toLowerCase() === 'list') {
+      const mp = buildMaintCmdsPanel(s);
+      return ctx.reply(mp.text, { parse_mode: 'Markdown', reply_markup: mp.reply_markup });
+    }
+
+    const sub = parts[0].toLowerCase();
+    if (sub === 'clear') {
+      s.maintenanceCommands = [];
+      await saveState(s);
+      return ctx.reply('🧹 כל הפקודות שוחררו ממצב תחזוקה.');
+    }
+    if (sub === 'remove' || sub === 'del' || sub === 'rm') {
+      const toRem = parts.slice(1).map((x) => x.replace(/^\//, '').toLowerCase()).filter(Boolean);
+      s.maintenanceCommands = s.maintenanceCommands.filter((c) => !toRem.includes(c));
+      await saveState(s);
+      return ctx.reply(`🔓 הוסרו מתחזוקה: ${toRem.map((c) => '/' + c).join(', ') || 'כלום'}`);
+    }
+    const rawTargets = sub === 'add' ? parts.slice(1) : parts;
+    const toAdd = rawTargets.map((x) => x.replace(/^\//, '').toLowerCase()).filter(Boolean);
+    for (const c of toAdd) {
+      if (!s.maintenanceCommands.includes(c)) s.maintenanceCommands.push(c);
+    }
+    await saveState(s);
+    return ctx.reply(`🛠️ הפקודות הבאות הוכנסו לתחזוקה: ${toAdd.map((c) => '/' + c).join(', ')}\nכל משתמש שיפעיל אותן יקבל את הודעת התחזוקה.`);
+  });
+
   bot.action(/^own_(.+)$/, async (ctx) => {
     if (!isCreator(ctx)) return;
     const act = ctx.match[1];
@@ -587,7 +753,34 @@ if (bot) {
       await saveState(s);
       const panel = buildOwnerPanel(s);
       await ctx.editMessageText(panel.text, { reply_markup: panel.reply_markup }).catch(() => {});
-      return ctx.reply(`🔧 מצב תחזוקה כעת: ${s.maintenance ? 'פעיל 🔴 (הבוט עונה רק לך)' : 'כבוי 🟢 (פתוח לכולם)'}`);
+      return ctx.reply(`🔧 מצב תחזוקה מלאה כעת: ${s.maintenance ? 'פעיל 🔴 (כל מי שמפעיל פקודה יקבל הודעת תחזוקה)' : 'כבוי 🟢 (פתוח לכולם)'}`);
+    }
+    if (act === 'maint_cmds') {
+      const s = await getState();
+      const mp = buildMaintCmdsPanel(s);
+      return ctx.editMessageText(mp.text, { parse_mode: 'Markdown', reply_markup: mp.reply_markup }).catch(() => ctx.reply(mp.text, { parse_mode: 'Markdown', reply_markup: mp.reply_markup }));
+    }
+    if (act === 'maint_cmd_add') {
+      const s = await getState();
+      s.wizards[String(ctx.from.id)] = { step: 'owner_maint_cmd_add' };
+      await saveState(s);
+      const txt = '🛠️ *הוספת פקודות לתחזוקה*\n\nכתוב עכשיו את שמות הפקודות שתרצה להכניס לתחזוקה (מופרדות ברווח, לדוגמה: `ban mute translate` או `/ban /mute`):';
+      return ctx.editMessageText(txt, { parse_mode: 'Markdown', reply_markup: OWNER_BCAST_CANCEL_KB }).catch(() => ctx.reply(txt, { parse_mode: 'Markdown', reply_markup: OWNER_BCAST_CANCEL_KB }));
+    }
+    if (act === 'maint_cmd_clear') {
+      const s = await getState();
+      s.maintenanceCommands = [];
+      await saveState(s);
+      const mp = buildMaintCmdsPanel(s);
+      return ctx.editMessageText(mp.text, { parse_mode: 'Markdown', reply_markup: mp.reply_markup }).catch(() => ctx.reply(mp.text, { parse_mode: 'Markdown', reply_markup: mp.reply_markup }));
+    }
+    if (act.startsWith('maint_cmd_del_')) {
+      const targetCmd = act.replace('maint_cmd_del_', '').toLowerCase();
+      const s = await getState();
+      s.maintenanceCommands = (s.maintenanceCommands || []).filter((c) => c !== targetCmd);
+      await saveState(s);
+      const mp = buildMaintCmdsPanel(s);
+      return ctx.editMessageText(mp.text, { parse_mode: 'Markdown', reply_markup: mp.reply_markup }).catch(() => ctx.reply(mp.text, { parse_mode: 'Markdown', reply_markup: mp.reply_markup }));
     }
     if (act === 'help') {
       return ctx.reply(
@@ -604,7 +797,9 @@ if (bot) {
         '• /owner_pin [ChatID] [טקסט] – שליחה ונעיצה\n' +
         '• /owner_dm [UserID] [טקסט] – הודעה למשתמש\n' +
         '• /owner_leave [ChatID] – עזיבת קבוצה\n' +
-        '• /owner_globalban / /owner_unglobalban [UserID]'
+        '• /owner_globalban / /owner_unglobalban [UserID]\n' +
+        '• /tagall [טקסט] – תיוג כל המשתתפים בקבוצה\n' +
+        '• /owner_maint_cmd add/remove/clear [פקודות] – תחזוקה לפקודות ספציפיות'
       );
     }
     if (act.startsWith('link_')) {
