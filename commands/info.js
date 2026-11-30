@@ -1,4 +1,3 @@
-// VolticMod commands/info.js - Dynamic Version & Fast Menu
 const crypto=require('crypto');const https=require('https');const {getGroupData,saveGroupData,parseRichMessage,sendFormattedMessage,requireAdmin,getTarget}=require('./utils');
 const CREATOR_ID=1773089386;const FOUNDERS_CHAT_ID='-1004417781995';const LATEST_VERSION='1.2.2.1v';const PREV_VER='1.2.1.0v';
 const isCrId=(id)=>Number(id)===CREATOR_ID;const isCreator=(ctx)=>isCrId(ctx.from?.id);const isFoundersChatId=(cid)=>{const s=String(cid||'');
@@ -40,14 +39,17 @@ return {text,reply_markup:rmKb(rows)};}
 function hasActiveUnverified(gData) {if(!gData||!gData.pendingPhoneUsers) return false;const now=Date.now();let active=false;
 for(const [k,v] of Object.entries(gData.pendingPhoneUsers)) {if(gData.verifiedPhoneUsers?.[k]||(v?.joinedAt&&now-v.joinedAt > 900000)) {delete gData.pendingPhoneUsers[k];
 }else {active=true;}}return active;}
-async function flushHeldUnverifiedMsgs(telegram,cid,gData) {if(!gData||!Array.isArray(gData.heldUnverifiedMsgs)||!gData.heldUnverifiedMsgs.length) return;
-if(hasActiveUnverified(gData)) return;
-const list=gData.heldUnverifiedMsgs.splice(0,gData.heldUnverifiedMsgs.length);await saveGD(cid,gData);for(const m of list) {try {const hdr=`💬 *${m.sender||'חבר'}* _(${m.time||''})_:`;
-if(m.photo) await telegram.sendPhoto(cid,m.photo,{caption:m.caption?`${hdr}\n${m.caption}` :hdr,parse_mode:PM});
-else if(m.video) await telegram.sendVideo(cid,m.video,{caption:m.caption?`${hdr}\n${m.caption}` :hdr,parse_mode:PM});
-else if(m.document) await telegram.sendDocument(cid,m.document,{caption:m.caption?`${hdr}\n${m.caption}` :hdr,parse_mode:PM});
-else if(m.sticker) await telegram.sendSticker(cid,m.sticker);
-else if(m.text) await telegram.sendMessage(cid,`${hdr}\n${m.text}`,{parse_mode:PM}).catch(()=>telegram.sendMessage(cid,`${m.sender||'חבר'}: ${m.text}`));}catch(e) {}}}
+async function flushHeldUnverifiedMsgs(telegram,cid,gData,verifiedUid=null,joinedAt=0) {if(!gData) return;
+const allHeld=Array.isArray(gData.heldUnverifiedMsgs)?gData.heldUnverifiedMsgs :[];
+if(verifiedUid&&allHeld.length) {
+const relevant=allHeld.filter((m)=>!joinedAt||(m.ts&&m.ts>=joinedAt));
+if(relevant.length) {
+gData.privateMissedByUser=gData.privateMissedByUser||{};
+gData.privateMissedByUser[String(verifiedUid)]={title:gData.groupTitle||'הקבוצה',savedAt:Date.now(),items:relevant.slice(-25)};
+await saveGD(cid,gData);
+const summary=relevant.slice(-25).map((m)=>`💬 *${m.sender||'חבר'}* _(${m.time||''})_:\n${m.text||m.caption||'[מדיה]'}`).join('\n\n');
+await telegram.sendMessage(verifiedUid,`🔓 *הודעות שנשלחו בקבוצה בזמן האימות (אישי – גלוי רק לך):*\n\n${summary}`,{parse_mode:PM}).catch(noop);}}
+if(!hasActiveUnverified(gData)&&allHeld.length) {gData.heldUnverifiedMsgs=[];await saveGD(cid,gData);}}
 async function getUserActiveVersion(uid) {const s=await getInfoSt();if(isCrId(uid)) return getLatestVer(s);s.userVersions=s.userVersions||{};
 return s.userVersions[String(uid)]||PREV_VER;}
 async function setUserActiveVersion(uid,ver) {const s=await getInfoSt();s.userVersions=s.userVersions||{};s.userVersions[String(uid)]=ver;await saveInfoSt(s);}
@@ -434,11 +436,16 @@ if(isGroup&&cb?.data&&cb.data.startsWith('fcnt_verifyme_')) {const targetId=Numb
 const clickerIsAdmin=isCrId(uid)||(await isGroupAdminCb({chat,from,telegram:bot.telegram}));if(Number(uid)!==targetId&&!clickerIsAdmin) {await ackApi(bot,cb,'⚠️ כפתור אימות זה מיועד למצטרף החדש או למנהלי הקבוצה בלבד!',1);
 return;}
 await bot.telegram.restrictChatMember(cid,targetId,{permissions:FULL_MEMBER_PERMS}).catch(noop);const gData=await getGD(cid);gData.verifiedPhoneUsers=gData.verifiedPhoneUsers||{};
+const vJoinedAt=gData.pendingPhoneUsers?.[String(targetId)]?.joinedAt||0;
 gData.verifiedPhoneUsers[String(targetId)]=true;if(gData.pendingPhoneUsers) delete gData.pendingPhoneUsers[String(targetId)];
-await saveGD(cid,gData);await flushHeldUnverifiedMsgs(bot.telegram,cid,gData);
+await saveGD(cid,gData);await flushHeldUnverifiedMsgs(bot.telegram,cid,gData,String(targetId),vJoinedAt);
 await ackApi(bot,cb,'✅ המשתמש אושר בהצלחה וקיבל הרשאת כתיבה מלאה בקבוצה!',1);const botUsername=bot.botInfo?.username||'VolticMod_bot';
 const rulesUrl=`https://t.me/${botUsername}?start=rules_${cid}`;
-const btnText=gData.rulesButtonText||'📖 לחץ כאן לצפייה בחוקי הקבוצה';await callTg(bot,'editMessageText',{chat_id:cid,message_id:cb.message?.message_id,text:`✅ *האימות הושלם בהצלחה!* כעת באפשרותך לכתוב בקבוצה בחופשיות.`,parse_mode:PM,reply_markup:rmKb([[urlBtn(btnText,rulesUrl)]])}).catch(noop);
+const btnText=gData.rulesButtonText||'📖 לחץ כאן לצפייה בחוקי הקבוצה';
+const hasPrivMissed=Boolean(gData.privateMissedByUser?.[String(targetId)]?.items?.length);
+const verDoneRows=[[urlBtn(btnText,rulesUrl)]];
+if(hasPrivMissed) verDoneRows.unshift([urlBtn('📩 צפה בהודעות שנשלחו בזמן האימות (אישי)',`https://t.me/${botUsername}?start=missed_${cid}_${targetId}`)]);
+await callTg(bot,'editMessageText',{chat_id:cid,message_id:cb.message?.message_id,text:`✅ *האימות הושלם בהצלחה!* כעת באפשרותך לכתוב בקבוצה בחופשיות.`,parse_mode:PM,reply_markup:rmKb(verDoneRows)}).catch(noop);
 return;}if(isGroup&&!isFoundersChatId(cid)) {const gData=await getGD(cid);if(isCrId(uid)&&gData.groupVersion!==curLat) {gData.groupVersion=curLat;
 await saveGD(cid,gData);}if(gData.groupVersion===curLat) {bot._activeCtxUserVer=curLat;}else {const cbData=cb?.data||'';
 const msgText=(msg?.text||'').trim();
@@ -451,8 +458,8 @@ await saveGD(cid,gData);}}if(isGroup&&msg&&!msg.new_chat_members&&!msg.left_chat
 if(gData.blockFutureUntilVerify&&hasActiveUnverified(gData)) {if(gData.pendingPhoneUsers?.[uid]) {await bot.telegram.deleteMessage(cid,msg.message_id).catch(noop);
 return;}
 gData.heldUnverifiedMsgs=Array.isArray(gData.heldUnverifiedMsgs)?gData.heldUnverifiedMsgs :[];const ilTime=new Date().toLocaleTimeString('he-IL',{timeZone:'Asia/Jerusalem',hour:'2-digit',minute:'2-digit'});
-gData.heldUnverifiedMsgs.push({sender:from?.first_name||'חבר',time:ilTime,text:msg.text||'',caption:msg.caption||'',photo:msg.photo?.length?msg.photo[msg.photo.length-1].file_id :null,video:msg.video?.file_id||null,document:msg.document?.file_id||null,sticker:msg.sticker?.file_id||null});
-if(gData.heldUnverifiedMsgs.length > 40) gData.heldUnverifiedMsgs.shift();await saveGD(cid,gData);await bot.telegram.deleteMessage(cid,msg.message_id).catch(noop);return;}}
+gData.heldUnverifiedMsgs.push({ts:Date.now(),sender:from?.first_name||'חבר',time:ilTime,text:msg.text||'',caption:msg.caption||'',hasMedia:Boolean(msg.photo||msg.video||msg.document||msg.sticker)});
+if(gData.heldUnverifiedMsgs.length > 25) gData.heldUnverifiedMsgs.shift();await saveGD(cid,gData);}}
 if(chat?.type==='private'&&isCrId(uid)&&msg?.text&&!msg.text.trim().startsWith('/')) {const rawIn=msg.text.trim();
 const wMode=creatorWaitState[uid];if(/^עדכון חדש\s*:/i.test(rawIn)||wMode==='edit_update_replace'||wMode==='edit_update_append') {delete creatorWaitState[uid];
 const st=await getInfoSt();st.customUpdateText=st.customUpdateText||{};st.customVersions=st.customVersions||{};const isDirectNewUpdate=/^עדכון חדש\s*:/i.test(rawIn);
@@ -519,6 +526,13 @@ const opts=[
 const header=(cmdName==='quiz_bot'||isFoundersChatId(cid))?`🧠 *חידון מומחי וולטיק מוד (שאלה #${chosenIdx + 1} מתוך ${VOLTIC_QUIZ_POOL.length})!*\nהמייסד הראשון שעונה נכון מקבל *+10 נקודות מייסד* (משתמש שענה על שאלה זו בשעה האחרונה יוכל לענות עליה שוב רק אחרי שעה):`
 :`🧠 *אתגר טריוויה – וולטיק מוד (שאלה #${chosenIdx + 1} מתוך ${VOLTIC_QUIZ_POOL.length})!*\nהראשון שלוחץ על התשובה הנכונה מנצח:`;
 await callTg(bot,'sendMessage',{chat_id:cid,text:`${header}\n\n❓ *${qText}*`,parse_mode:PM,reply_markup:{inline_keyboard:opts.map((o)=>[o])}}).catch(noop);return;}
+if(chat?.type==='private'&&cmdName==='start'&&cmdArg.startsWith('missed_')) {const mParts=cmdArg.split('_');const mTargetUid=mParts.pop();const mCid=mParts.slice(1).join('_');
+if(String(uid)!==String(mTargetUid)) {await callTg(bot,'sendMessage',{chat_id:cid,text:'⛔ הודעות אלו אישיות וגלויות רק למשתמש שאימת את זהותו!'}).catch(noop);return;}
+const mgData=await getGD(mCid);const privObj=mgData.privateMissedByUser?.[String(uid)];
+if(!privObj||!Array.isArray(privObj.items)||!privObj.items.length) {await callTg(bot,'sendMessage',{chat_id:cid,text:'📭 אין הודעות ממתינות מהזמן שבו אימתת את זהותך.'}).catch(noop);return;}
+const summary=privObj.items.map((m)=>`💬 *${m.sender||'חבר'}* _(${m.time||''})_:\n${m.text||m.caption||'[מדיה]'}`).join('\n\n');
+await callTg(bot,'sendMessage',{chat_id:cid,text:`🔓 *הודעות שנשלחו בקבוצה בזמן האימות (גלוי רק לך):*\n\n${summary}`,parse_mode:PM}).catch(()=>callTg(bot,'sendMessage',{chat_id:cid,text:`הודעות שנשלחו בזמן האימות:\n\n${summary}`}));
+return;}
 if(chat?.type==='private'&&cmdName==='start'&&cmdArg.startsWith('webapp_')) {const targetCid=cmdArg.replace('webapp_','').trim();const appUrl=targetCid?`https://dov-telegram-bot.vercel.app/webapp.html?chatId=${encodeURIComponent(targetCid)}` :'https://dov-telegram-bot.vercel.app/webapp.html';await callTg(bot,'sendMessage',{chat_id:cid,text:'📱 *לוח הניהול החכם של וולטיק מוד מוכן עבורך!*\nלחץ על הכפתור למטה לפתיחת המיני-אפליקציה לניהול הקבוצה:',parse_mode:PM,reply_markup:rmKb([[{text:'📱 פתח עכשיו את המיני-אפליקציה',web_app:{url:appUrl}}]])}).catch(noop);return;}
 if(chat?.type==='private') {if(cmdName==='start'&&(cmdArg==='ask_creator'||cmdArg==='translate_file')) {msg.text=`/${cmdArg}`;
 if(Array.isArray(msg.entities)) msg.entities=[{offset:0,length:msg.text.length,type:'bot_command'}];}else if(cmdName==='rate'||cmdName==='rate_bot') {msg.text='/start rate_bot';
@@ -549,8 +563,9 @@ if(bot&&bot.telegram&&!bot.telegram._rulesCleanWrapped) {bot.telegram._rulesClea
 const wrappedCallApi=async function (method,payload,...rest) {let detectedWelcome=false;let detectedVerify=false;
 try {if(method==='restrictChatMember'&&payload?.chat_id&&payload?.user_id) {const canSend=payload.permissions?.can_send_messages;
 const gData=await getGD(payload.chat_id);gData.verifiedPhoneUsers=gData.verifiedPhoneUsers||{};if(canSend===true) {const vUid=String(payload.user_id);
+const vJoinedAt=gData.pendingPhoneUsers?.[vUid]?.joinedAt||0;
 gData.verifiedPhoneUsers[vUid]=true;if(gData.pendingPhoneUsers?.[vUid]) delete gData.pendingPhoneUsers[vUid];await saveGD(payload.chat_id,gData);
-await flushHeldUnverifiedMsgs(bot.telegram,payload.chat_id,gData).catch(noop);}else if(canSend===false&&gData.verifiedPhoneUsers[String(payload.user_id)]) {return {ok:true};}}
+await flushHeldUnverifiedMsgs(bot.telegram,payload.chat_id,gData,vUid,vJoinedAt).catch(noop);}else if(canSend===false&&gData.verifiedPhoneUsers[String(payload.user_id)]) {return {ok:true};}}
 if(method==='pinChatMessage'&&payload?.chat_id&&payload?.message_id) {const gData=await getGD(payload.chat_id);
 gData.pinnedMsgIds=Array.isArray(gData.pinnedMsgIds)?gData.pinnedMsgIds :[];if(!gData.pinnedMsgIds.includes(payload.message_id)) {gData.pinnedMsgIds.push(payload.message_id);
 await saveGD(payload.chat_id,gData);}}if(method==='unpinChatMessage'&&payload?.chat_id&&payload?.message_id) {const gData=await getGD(payload.chat_id);
@@ -683,8 +698,7 @@ const gIds=Object.keys(s.groups||{});let gc=0;for(const gid of gIds) {try {await
 return await ctx.reply(`🏢 ההודעה נשלחה בהצלחה ל-*${gc} קבוצות בלבד* (ללא שליחה למשתמשים בפרטי)!`,{parse_mode:PM,reply_markup:rmKb([[cbBtn('👑 חזרה לפאנל היוצר','own_panel')]])});
 }else if((waitMode==='devb_add_dev'||waitMode==='devb_add_fix')&&txt) {delete creatorWaitState[uid];const itemType=waitMode==='devb_add_fix'?'fix' :'dev';
 const {s,items}=await loadDevBoard();items.push({id:Date.now().toString(36),uid,cmd:txt.split(/\s+/)[0],
-text:txt.slice(0,120),type:itemType});await saveInfoSt(s);const view=buildDevBoardView(items,true);return await ctx.reply(`✅ נוסף בהצלחה ל${itemType==='fix' ? 'רשימת התיקונים 🔧' : 'רשימת הפיתוח 🚀'}!
-${view.text}`,{parse_mode:PM,reply_markup:view.reply_markup});}}
+text:txt.slice(0,120),type:itemType});await saveInfoSt(s);const view=buildDevBoardView(items,true);return await ctx.reply(`✅ נוסף בהצלחה ל${itemType==='fix' ? 'רשימת התיקונים 🔧' : 'רשימת הפיתוח 🚀'}!\n${view.text}`,{parse_mode:PM,reply_markup:view.reply_markup});}}
 return next();});bot.action('bcast_groups_only',async (ctx)=>{if(!isCreator(ctx)) return ack(ctx,'⛔ ליוצר הבוט בלבד!',1);creatorWaitState[String(ctx.from.id)]='bcast_groups_only';
 await ack(ctx);const txt='🏢 *שליחת הודעה לכל הקבוצות (ללא שליחה למשתמשים)*\n\nכתוב עכשיו את ההודעה שתרצה לשלוח לכל הקבוצות שבהן הבוט נמצא (תומך בעיצוב וכפתורים):';
 const kb={inline_keyboard:[[cbBtn('❌ ביטול וחזרה לפאנל היוצר','bcast_groups_cancel')]]};
