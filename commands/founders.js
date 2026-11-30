@@ -22,6 +22,13 @@ function getIsraelDateKey() {
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Jerusalem' });
 }
 
+function getPrevDateKey(dateKey) {
+  const [y, mo, d] = String(dateKey || '').split('-').map(Number);
+  if (!y || !mo || !d) return '';
+  const dt = new Date(Date.UTC(y, mo - 1, d - 1));
+  return dt.toISOString().slice(0, 10);
+}
+
 function getFounderRankName(pts, userId) {
   if (isCreatorId(userId)) return '👑 היוצר של וולטיק מוד';
   if (pts >= 150) return '👑 מייסד על';
@@ -61,11 +68,16 @@ function ensureMember(f, user) {
       bugsFixed: 0,
       title: creatorUser ? 'היוצר של וולטיק מוד' : 'חבר צוות המייסדים',
       streak: 0,
-      lastCheckin: ''
+      lastCheckin: '',
+      streakRefreshes: 5,
+      pendingStreakRestore: null
     };
   } else {
     f.members[uid].name = user.first_name || f.members[uid].name;
     if (user.username) f.members[uid].username = `@${user.username}`;
+    if (typeof f.members[uid].streakRefreshes !== 'number') {
+      f.members[uid].streakRefreshes = 5;
+    }
     if (creatorUser) {
       f.members[uid].title = f.members[uid].title || 'היוצר של וולטיק מוד';
     }
@@ -89,7 +101,7 @@ const CREATOR_CMD_DICTIONARY = {
   del: { label: '🗑️ מחיקת הודעה (/del)', info: '🗑️ *מחיקת הודעה (/del)*\n\n⌨️ *מה לכתוב (בהשבה להודעה):*\n`/del`\n\n🤖 *מה הבוט ישיב:*\nמוחק מיד את ההודעה שעליה השבת וגם את הפקודה עצמה.' },
   purge: { label: '🧹 מחיקה מרובה (/purge)', info: '🧹 *מחיקה מרובה (/purge)*\n\n⌨️ *מה לכתוב:*\n`/purge 20`\n\n🤖 *מה הבוט ישיב:*\n"🧹 נמחקו 20 הודעות אחרונות בהצלחה!"' },
   pin: { label: '📌 נעיצת הודעה (/pin)', info: '📌 *נעיצת הודעה (/pin)*\n\n⌨️ *מה לכתוב (בהשבה):*\n`/pin`\n\n🤖 *מה הבוט ישיב:*\n"📌 ההודעה ננעצה בראש הקבוצה!"' },
-  unpin: { label: '📍 הסרת נעיצה (/unpin)', info: '📍 *הסרת נעיצה (/unpin)*\n\n⌨️ *מה לכתוב:*\n`/unpin`\n\n🤖 *מה הבוט ישיב:*\n"📍 הנעיצה הוסרה בהצלחה."' },
+  unpin: { label: '📍 הסרת נעיצה (/unpin)', info: '📍 *הסרת נעיצה (/unpin)*\n\n⌨️ *מה לכתוב (בהשבה):*\n`/unpin`\n\n🤖 *מה הבוט ישיב:*\n"📍 הנעיצה הוסרה בהצלחה."' },
   unpinall: { label: '🗃️ הסרת כל הנעוצים (/unpinall)', info: '🗃️ *הסרת כל הנעוצים (/unpinall)*\n\n⌨️ *מה לכתוב:*\n`/unpinall`\n\n🤖 *מה הבוט ישיב:*\n"🗑️ כל ההודעות הנעוצות בקבוצה הוסרו!"' },
   slowmode: { label: '🐢 מצב איטי (/slowmode)', info: '🐢 *מצב איטי (/slowmode)*\n\n⌨️ *מה לכתוב:*\n`/slowmode 30` (או `0` לביטול)\n\n🤖 *מה הבוט ישיב:*\n"🐢 מצב איטי הופעל: הודעה אחת כל 30 שניות."' },
   lock: { label: '🔒 נעילת תוכן (/lock)', info: '🔒 *נעילת תוכן (/lock)*\n\n⌨️ *מה לכתוב:*\n`/lock links` | `/lock media` | `/lock stickers` | `/lock all`\n\n🤖 *מה הבוט ישיב:*\n"🔒 נעילת קישורים הופעלה בקבוצה!"' },
@@ -124,7 +136,7 @@ const CREATOR_CMD_DICTIONARY = {
   raidmode: { label: '🚨 מצב חירום (/raidmode)', info: '🚨 *מצב חירום נגד מתקפת בוטים (/raidmode)*\n\n⌨️ *מה לכתוב:*\n`/raidmode on` | `/raidmode off` | `/raidmode auto`\n\n🤖 *מה הבוט ישיב:*\n"🚨 מצב חירום (Raid Mode) הופעל ל-30 דקות! כניסת חשבונות חדשים, קישורים ומדיה נחסמו אוטומטית."' },
   verify: { label: '🔐 אימות מצטרפים (/verify)', info: '🔐 *אימות מצטרפים (/verify)*\n\n⌨️ *מה לכתוב:*\n`/verify` או `/verify none` או `/verify 60s` או `/verify off`\n\n🤖 *מה הבוט ישיב:*\nפותח כפתורי בחירת זמן. כשמצטרף לוחץ על 🔑, הבוט מאמת אותו ומאחד את האישור עם הודעת הברוכים הבאים וכפתור החוקים.' },
   foreign_countries: { label: '📵 חסימת קידומות (/foreign_countries)', info: '📵 *חסימת קידומות ומדינות (/foreign_countries)*\n\n⌨️ *מה לכתוב:*\n`/foreign_countries` או `/foreign_countries +98`\n\n🤖 *מה הבוט ישיב:*\nפותח פאנל כפתורים לבחירת קידומות ומדינות לחסימה (`+98`, `+92`, `+62` וכו׳), סינון בכניסה ואימות קידומת בפרטי.' },
-  antiforward: { label: '🔄 חסימת העברות (/antiforward)', info: '🔄 *חסימת העברות (/antiforward)*\n\n⌨️ *מה לכתוב:*\n`/antiforward on` | `/antiforward off`\n\n🤖 *מה הבוט ישיב:*\n"🔄 חסימת העברת הודעות (Forward) כעת: פעילה ✅"' },
+  antiforward: { label: '🔄 חסימת העברות (/antiforward)', info: '🔄 *חסימת העברת הודעות (/antiforward)*\n\n⌨️ *מה לכתוב:*\n`/antiforward on` | `/antiforward off`\n\n🤖 *מה הבוט ישיב:*\n"🔄 חסימת העברת הודעות (Forward) כעת: פעילה ✅"' },
   antiforeign: { label: '🌍 חסימת שפות זרות (/antiforeign)', info: '🌍 *חסימת שפות זרות (/antiforeign)*\n\n⌨️ *מה לכתוב:*\n`/antiforeign`\n\n🤖 *מה הבוט ישיב:*\nפותח תפריט כפתורים לחסימת ערבית, רוסית, סינית והודית.' },
   secret: { label: '🔒 לחישה סודית (/secret)', info: '🔒 *לחישה סודית (/secret)*\n\n⌨️ *מה לכתוב:*\n`/secret @username הודעה סודית` (או בהשבה)\n\n🤖 *מה הבוט ישיב:*\nמפרסם בקבוצה כפתור קריאה לנמען בלבד + שולח לשולח בפרטי כפתור למחיקת ההודעה הסודית מהקבוצה.' },
   autoreply: { label: '🤖 מענה אוטומטי (/autoreply)', info: '🤖 *מענה אוטומטי (/autoreply)*\n\n⌨️ *מה לכתוב:*\n`/autoreply` או `/autoreply מילה | תשובה`\n\n🤖 *מה הבוט ישיב:*\nפותח פאנל תבניות מוכנות וכפתורי מחיקה, ועונה אוטומטית בצ׳אט.' },
@@ -160,7 +172,8 @@ const CREATOR_CMD_DICTIONARY = {
   sharebot: { label: '🔗 שיתוף הבוט (/sharebot)', info: '🔗 *כרטיס שיתוף הבוט (/sharebot)*\n\n⌨️ *מה לכתוב:*\n`/sharebot`\n\n🤖 *מה הבוט ישיב:*\nמוציא כרטיס שיתוף מוכן עם כפתור להוספת הבוט לקבוצות.' },
   mvp: { label: '⭐ מייסד השבוע (/mvp)', info: '⭐ *מייסד השבוע (/mvp)*\n\n⌨️ *מה לכתוב:*\n`/mvp`\n\n🤖 *מה הבוט ישיב:*\nמכריז על המייסד המוביל של השבוע.' },
   mission: { label: '📋 משימת הצוות (/mission)', info: '📋 *משימת צוות המייסדים (/mission)*\n\n⌨️ *מה לכתוב:*\n`/mission` (ולהגדרת משימה: `/setmission טקסט`)\n\n🤖 *מה הבוט ישיב:*\nמציג את המשימה הנוכחית עם כפתור השלמת משימה.' },
-  checkin: { label: '🔥 התפקדות יומית (/checkin)', info: '🔥 *התפקדות יומית (/checkin)*\n\n⌨️ *מה לכתוב:*\n`/checkin`\n\n🤖 *מה הבוט ישיב:*\n"🔥 התפקדות יומית הושלמה!" ומעדכן נקודות ורצף ימים.' },
+  checkin: { label: '🔥 התפקדות יומית (/checkin)', info: '🔥 *התפקדות יומית (/checkin)*\n\n⌨️ *מה לכתוב:*\n`/checkin`\n\n🤖 *מה הבוט ישיב:*\n"🔥 התפקדות יומית הושלמה!" ומעדכן נקודות ורצף ימים (אם פוספס יום הרצף מתאפס ל-1 עם אפשרות ל-5 רענונים חינם, והנקודות נשמרות).' },
+  reset_refresh: { label: '🔄 איפוס רענוני התפקדות (/reset_refresh)', info: '🔄 *איפוס רענוני רצף התפקדות ליוצר (/reset_refresh)*\n\n⌨️ *מה לכתוב:*\nהשב להודעה של משתתף וכתוב `/reset_refresh` (או `/reset_refresh [מזהה_משתמש]`)\n\n🤖 *מה הבוט ישיב:*\nמאפס מחדש למשתמש את מכסת 5 רענוני הרצף החינמיים.' },
   ask: { label: '❓ שאלה ליוצר (/ask)', info: '❓ *שאלה ליוצר (/ask)*\n\n⌨️ *מה לכתוב:*\n`/ask שאלה`\n\n🤖 *מה הבוט ישיב:*\nממסגר את השאלה בקבוצה ושולח אותה אליך לפרטי.' },
   gold: { label: '🪙 רעיונות זהב (/gold)', info: '🪙 *לוח רעיונות הזהב (/gold)*\n\n⌨️ *מה לכתוב:*\n`/gold` (בהשבה לשמירה, או לבד לצפייה)\n\n🤖 *מה הבוט ישיב:*\n"🪙 נשמר בלוח רעיונות הזהב!" (ועליך כותב: "היוצר של וולטיק מוד").' },
   feedback_bot: { label: '⭐ דירוג במייסדים (/feedback_bot)', info: '⭐ *דירוג הבוט במייסדים (/feedback_bot)*\n\n⌨️ *מה לכתוב:*\n`/feedback_bot`\n\n🤖 *מה הבוט ישיב:*\nפותח כפתורי דירוג 1⭐ עד 5⭐ ומחשב ממוצע.' },
@@ -628,7 +641,8 @@ module.exports = function registerFoundersCommands(bot) {
       `⭐ *נקודות מייסד:* ${m.points}\n` +
       `💡 *רעיונות שאושרו:* ${m.ideasApproved || 0}\n` +
       `🐛 *באגים שתיקן:* ${m.bugsFixed || 0}\n` +
-      `🔥 *רצף התפקדות:* ${m.streak || 0} ימים`,
+      `🔥 *רצף התפקדות:* ${m.streak || 0} ימים\n` +
+      `🔄 *רענוני רצף זמינים:* ${typeof m.streakRefreshes === 'number' ? m.streakRefreshes : 5}/5`,
       { parse_mode: 'Markdown' }
     );
   });
@@ -934,25 +948,87 @@ module.exports = function registerFoundersCommands(bot) {
     ).catch(() => {});
   });
 
-  // 14. /checkin - התפקדות יומית של צוות המייסדים
+  // 14. /checkin - התפקדות יומית של צוות המייסדים (איפוס רצף כמו בטיקטוק + 5 רענונים חינם, ללא איפוס נקודות)
   bot.command('checkin', async (ctx) => {
     if (!isFoundersGroup(ctx)) return;
     const today = getIsraelDateKey();
+    const yesterday = getPrevDateKey(today);
     const data = await getGroupData(FOUNDERS_CHAT_ID);
     const f = ensureFoundersData(data);
     const m = ensureMember(f, ctx.from);
+    if (typeof m.streakRefreshes !== 'number') m.streakRefreshes = 5;
 
     if (m.lastCheckin === today) {
+      const canRestoreNow = Boolean(
+        m.pendingStreakRestore &&
+        m.pendingStreakRestore.dayKey === today &&
+        (isCreator(ctx) || m.streakRefreshes > 0)
+      );
+      if (canRestoreNow) {
+        return ctx.reply(
+          `🔥 *${m.name}*, כבר התפקדת היום (רצף נוכחי: *${m.streak || 1} ימים*).\n` +
+          `💡 עדיין אפשר לשחזר את הרצף הקודם (*${m.pendingStreakRestore.oldStreak} ימים*) באמצעות רענון חינמי (נותרו *${m.streakRefreshes}/5*):`,
+          {
+            parse_mode: 'Markdown',
+            reply_markup: {
+              inline_keyboard: [[{ text: '🔄 רענן ושמור על הרצף', callback_data: `fnd_restore_streak_${ctx.from.id}` }]]
+            }
+          }
+        );
+      }
       if (isCreator(ctx)) {
         return ctx.reply(`🔥 כבר התפקדת היום!\nהיוצר של וולטיק מוד: *${m.name}* (רצף של *${m.streak || 1} ימים*)`, { parse_mode: 'Markdown' });
       }
       return ctx.reply(`🔥 *${m.name}*, כבר התפקדת היום! רצף ההתפקדות שלך: *${m.streak || 1} ימים* (${m.points} נק׳).`, { parse_mode: 'Markdown' });
     }
+
+    const prevLast = m.lastCheckin || '';
+    const prevStreak = m.streak || 0;
+    const missedDay = Boolean(prevLast && prevLast !== yesterday && prevStreak > 0);
+
     m.lastCheckin = today;
-    m.streak = (m.streak || 0) + 1;
     if (!isCreator(ctx)) {
       m.points = (m.points || 0) + 5;
     }
+
+    if (missedDay) {
+      m.streak = 1;
+      const refreshesLeft = m.streakRefreshes;
+      const canOfferRefresh = isCreator(ctx) || refreshesLeft > 0;
+      m.pendingStreakRestore = canOfferRefresh ? { oldStreak: prevStreak, dayKey: today } : null;
+      await saveGroupData(FOUNDERS_CHAT_ID, data);
+
+      const ptsLine = isCreator(ctx)
+        ? `היוצר של וולטיק מוד: *${m.name}*`
+        : `➕ קיבלת *+5 נקודות מייסד* (סה"כ: *${m.points} נק׳* – הנקודות שלך נשמרות ולא מתאפסות!)`;
+
+      if (canOfferRefresh) {
+        return ctx.reply(
+          `⚠️ *פספסת יום התפקדות – הרצף התאפס!*\n` +
+          `🔥 הרצף הקודם שלך (*${prevStreak} ימים*) אופס ל-*1 יום*.\n` +
+          `${ptsLine}\n\n` +
+          `🔄 נותרו לך *${refreshesLeft}/5* רענוני רצף חינמיים.\n` +
+          `לחץ על הכפתור למטה כדי לשמור על הרצף ולהמשיך ל-*${prevStreak + 1} ימים*:`,
+          {
+            parse_mode: 'Markdown',
+            reply_markup: {
+              inline_keyboard: [[{ text: '🔄 רענן ושמור על הרצף', callback_data: `fnd_restore_streak_${ctx.from.id}` }]]
+            }
+          }
+        );
+      }
+
+      return ctx.reply(
+        `⚠️ *פספסת יום התפקדות – הרצף התאפס!*\n` +
+        `🔥 הרצף הקודם שלך (*${prevStreak} ימים*) אופס ל-*1 יום*.\n` +
+        `${ptsLine}\n` +
+        `❌ ניצלת כבר את כל *5* רענוני הרצף החינמיים (*0/5*).`,
+        { parse_mode: 'Markdown' }
+      );
+    }
+
+    m.streak = prevStreak + 1;
+    m.pendingStreakRestore = null;
     await saveGroupData(FOUNDERS_CHAT_ID, data);
 
     if (isCreator(ctx)) {
@@ -967,7 +1043,106 @@ module.exports = function registerFoundersCommands(bot) {
     await ctx.reply(
       `🔥 *התפקדות יומית הושלמה – ${m.name}!*\n` +
       `➕ קיבלת *+5 נקודות מייסד* (סה"כ: ${m.points} נק׳)\n` +
-      `📅 רצף התפקדות: *${m.streak} ימים*!`,
+      `📅 רצף התפקדות: *${m.streak} ימים*! | 🔄 רענונים זמינים: *${m.streakRefreshes}/5*`,
+      { parse_mode: 'Markdown' }
+    );
+  });
+
+  // 14.1. כפתור רענון ושמירה על רצף ההתפקדות (עד 5 רענונים חינם למשתתף)
+  bot.action(/^fnd_restore_streak_(\d+)$/, async (ctx) => {
+    if (!isFoundersGroup(ctx)) return;
+    const targetUid = ctx.match[1];
+    if (String(ctx.from?.id) !== String(targetUid)) {
+      return ctx.answerCbQuery('⛔ כפתור זה מיועד למשתמש שהתפקד בלבד!', { show_alert: true }).catch(() => {});
+    }
+    const today = getIsraelDateKey();
+    const data = await getGroupData(FOUNDERS_CHAT_ID);
+    const f = ensureFoundersData(data);
+    const m = ensureMember(f, ctx.from);
+    if (typeof m.streakRefreshes !== 'number') m.streakRefreshes = 5;
+
+    if (!m.pendingStreakRestore || m.pendingStreakRestore.dayKey !== today) {
+      return ctx.answerCbQuery('⚠️ הרצף כבר רוענן או שפג תוקף הכפתור.', { show_alert: true }).catch(() => {});
+    }
+    if (!isCreator(ctx) && m.streakRefreshes <= 0) {
+      m.pendingStreakRestore = null;
+      await saveGroupData(FOUNDERS_CHAT_ID, data);
+      return ctx.answerCbQuery('❌ נגמרו לך כל 5 רענוני הרצף החינמיים!', { show_alert: true }).catch(() => {});
+    }
+
+    const restoredStreak = (m.pendingStreakRestore.oldStreak || 0) + 1;
+    m.streak = restoredStreak;
+    m.pendingStreakRestore = null;
+    if (!isCreator(ctx)) {
+      m.streakRefreshes = Math.max(0, m.streakRefreshes - 1);
+    }
+    await saveGroupData(FOUNDERS_CHAT_ID, data);
+
+    await ctx.answerCbQuery('✅ רצף ההתפקדות נשמר בהצלחה!').catch(() => {});
+    const extraLine = isCreator(ctx)
+      ? `👑 היוצר של וולטיק מוד: *${m.name}*`
+      : `⭐ נקודות מייסד: *${m.points} נק׳*\n🔄 רענונים שנותרו לך: *${m.streakRefreshes}/5*`;
+
+    await ctx.editMessageText(
+      `🔄 *רצף ההתפקדות רוענן ונשמר בהצלחה – ${m.name}!*\n` +
+      `🔥 רצף ההתפקדות שלך ממשיך: *${m.streak} ימים*!\n` +
+      `${extraLine}`,
+      { parse_mode: 'Markdown' }
+    ).catch(() => {});
+  });
+
+  // 14.2. /reset_refresh - פקודה ליוצר הבוט לאיפוס מחדש של 5 רענוני הרצף למשתתף
+  bot.command(['reset_refresh', 'reset_streak_refresh'], async (ctx) => {
+    if (!isCreator(ctx)) {
+      return ctx.reply('⛔ פקודה זו זמינה ליוצר הבוט בלבד.');
+    }
+    const rawArgs = (ctx.message?.text || '').replace(/^\/\S+\s*/, '').trim();
+    const parts = rawArgs ? rawArgs.split(/\s+/) : [];
+    const replyUser = ctx.message?.reply_to_message?.from;
+
+    let targetUid = null;
+    let targetUserObj = null;
+    let newCount = 5;
+
+    if (replyUser && !replyUser.is_bot) {
+      targetUid = String(replyUser.id);
+      targetUserObj = replyUser;
+      if (parts[0] && /^\d+$/.test(parts[0])) {
+        newCount = Math.max(0, Math.min(50, parseInt(parts[0], 10)));
+      }
+    } else if (parts[0] && /^\d+$/.test(parts[0])) {
+      targetUid = parts[0];
+      if (parts[1] && /^\d+$/.test(parts[1])) {
+        newCount = Math.max(0, Math.min(50, parseInt(parts[1], 10)));
+      }
+    } else {
+      return ctx.reply(
+        '👑 *איפוס רענוני התפקדות למשתתף (ליוצר בלבד):*\n\n' +
+        '• השב להודעה של משתתף בקבוצה ושלח: `/reset_refresh` (מאפס מחדש ל-5 רענונים)\n' +
+        '• או לפי מזהה משתמש: `/reset_refresh 123456789`\n' +
+        '• אפשר גם להגדיר כמות מותאמת: `/reset_refresh 123456789 5`',
+        { parse_mode: 'Markdown' }
+      );
+    }
+
+    const data = await getGroupData(FOUNDERS_CHAT_ID);
+    const f = ensureFoundersData(data);
+    let m = f.members[targetUid];
+    if (!m) {
+      if (targetUserObj) {
+        m = ensureMember(f, targetUserObj);
+      } else {
+        return ctx.reply(`❌ לא נמצא משתתף עם המזהה \`${targetUid}\` בצוות המייסדים.`, { parse_mode: 'Markdown' });
+      }
+    }
+
+    m.streakRefreshes = newCount;
+    await saveGroupData(FOUNDERS_CHAT_ID, data);
+
+    await ctx.reply(
+      `👑 *רענוני רצף ההתפקדות אופסו מחדש!*\n\n` +
+      `👤 *משתמש:* ${m.name} (\`${targetUid}\`)\n` +
+      `🔄 *רענוני רצף זמינים כעת:* *${m.streakRefreshes}/5*`,
       { parse_mode: 'Markdown' }
     );
   });
