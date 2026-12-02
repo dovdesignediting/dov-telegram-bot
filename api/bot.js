@@ -12,6 +12,7 @@ const registerProtectionCommands = require('../commands/protection');
 const registerInfoCommands = require('../commands/info');
 const registerSystemCommands = require('../commands/system');
 const registerAiCommands = require('../commands/ai');
+const registerMoviesCommands = require('../commands/movies');
 const registerI18n = require('../commands/i18n');
 
 const token = process.env.BOT_TOKEN;
@@ -440,7 +441,6 @@ if (bot) {
           return await ctx.reply('בקשתך נשלחה לאישור היוצר, נעדכן אותך בקרוב', { reply_markup: BACK_TO_MENU_KB });
         }
       }
-
       if (isCreator(ctx) && isPrivate && s.liveChatTarget && text && !cmd.startsWith('/owner') && !['/god', '/start', '/help', '/cancel', '/broadcast', '/broadcast_users', '/request_command'].includes(cmd)) {
         try {
           await safeSendRich(ctx.telegram, s.liveChatTarget, text);
@@ -958,6 +958,17 @@ if (bot) {
       await saveState(s);
       return await ctx.reply(WIZARD_STEP1_TEXT, { parse_mode: 'Markdown', reply_markup: WIZARD_CANCEL_KB });
     }
+    if (payload === 'movies_suggest' && ctx.chat?.type === 'private') {
+      return await registerMoviesCommands.startSubmitWizard(ctx, false);
+    }
+    if (payload === 'movies_livechat' && ctx.chat?.type === 'private') {
+      return await registerMoviesCommands.startLiveChat(ctx, false);
+    }
+    if (payload === 'movies_menu') {
+      const mSt = await registerMoviesCommands.getMoviesState();
+      const mView = registerMoviesCommands.buildMainMoviesMenu(ctx, mSt);
+      return await ctx.reply(mView.text, { parse_mode: 'Markdown', reply_markup: mView.reply_markup });
+    }
     if (payload === 'rate_bot' && ctx.chat?.type === 'private') {
       const s = await getState();
       delete s.wizards[String(ctx.from.id)];
@@ -976,6 +987,7 @@ if (bot) {
   registerContentCommands(bot);
   registerInfoCommands(bot);
   registerAiCommands(bot);
+  registerMoviesCommands(bot);
   registerProtectionCommands(bot);
   registerI18n.wrapUpdates(bot);
 
