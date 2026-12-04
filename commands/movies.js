@@ -18,8 +18,20 @@ const botUser = (ctx) => ctx.botInfo?.username || 'VolticMod_bot';
 function sourceLbl(item) {
   if (item?.videoFileId) return '▶️ צפייה ישירה';
   if (item?.documentFileId) return '📁 קובץ';
-  if (DRIVE_REGEX.test(item?.content || '')) return '☁️ דרייב';
-  return '🌐 קישור צפייה';
+  if (DRIVE_REGEX.test(item?.content || '')) return '🔗 קישור דרייב';
+  return '🔗 קישור';
+}
+
+function shortSourceLbl(item) {
+  if (item?.videoFileId) return 'צפייה ישירה';
+  if (item?.documentFileId) return 'קובץ';
+  return 'קישור';
+}
+
+function findExactDuplicate(items, type, title) {
+  const target = normTitle(title);
+  if (!target) return null;
+  return items.find((i) => i.type === type && normTitle(i.title) === target) || null;
 }
 
 function showView(ctx, text, rows, edit = true, md = true) {
@@ -147,12 +159,32 @@ function buildCatalogPage(items, type, page) {
   return { text, rows };
 }
 
+function buildAdminListPage(items, page) {
+  const sorted = sortAlpha(items);
+  const pages = Math.max(1, Math.ceil(sorted.length / ITEMS_PER_PAGE));
+  const p = Math.max(0, Math.min(page, pages - 1));
+  const slice = sorted.slice(p * ITEMS_PER_PAGE, (p + 1) * ITEMS_PER_PAGE);
+  const rows = slice.map((it) => [
+    cb(`${it.type === 'series' ? '📺' : '🎬'} ${it.title.slice(0, 26)} | ${shortSourceLbl(it)}`, `mov_view_${it.id}`)
+  ]);
+  const nav = [];
+  if (p > 0) nav.push(cb('➡️ עמוד קודם', `mov_admin_list_${p - 1}`));
+  if (p < pages - 1) nav.push(cb('⬅️ עמוד הבא', `mov_admin_list_${p + 1}`));
+  if (nav.length) rows.push(nav);
+  rows.push([cb('🔙 חזרה לניהול מאגר', 'mov_admin_panel')]);
+  const lines = slice.map((it, idx) => `${p * ITEMS_PER_PAGE + idx + 1}. ${it.type === 'series' ? '📺' : '🎬'} ${it.title} | [${shortSourceLbl(it)}]`).join('\n');
+  const text = sorted.length
+    ? `📋 רשימת כל המאגר ליוצר (עמוד ${p + 1}/${pages}, סה"כ ${sorted.length}):\n\n${lines}`
+    : 'אין כרגע פריטים במאגר.';
+  return { text, rows };
+}
+
 function buildDeletePage(items, page) {
   const sorted = sortAlpha(items);
   const pages = Math.max(1, Math.ceil(sorted.length / ITEMS_PER_PAGE));
   const p = Math.max(0, Math.min(page, pages - 1));
   const rows = sorted.slice(p * ITEMS_PER_PAGE, (p + 1) * ITEMS_PER_PAGE).map((it) => [
-    cb(`🗑️ ${it.type === 'series' ? '📺' : '🎬'} ${it.title.slice(0, 38)}`, `mov_del_exec_${it.id}_${p}`)
+    cb(`🗑️ ${it.title.slice(0, 26)} | ${shortSourceLbl(it)}`, `mov_del_exec_${it.id}_${p}`)
   ]);
   const nav = [];
   if (p > 0) nav.push(cb('➡️ עמוד קודם', `mov_admin_del_${p - 1}`));
@@ -168,7 +200,7 @@ function buildEditPage(items, page) {
   const pages = Math.max(1, Math.ceil(sorted.length / ITEMS_PER_PAGE));
   const p = Math.max(0, Math.min(page, pages - 1));
   const rows = sorted.slice(p * ITEMS_PER_PAGE, (p + 1) * ITEMS_PER_PAGE).map((it) => [
-    cb(`✏️ ${it.type === 'series' ? '📺' : '🎬'} ${it.title.slice(0, 38)}`, `mov_edit_pick_${it.id}_${p}`)
+    cb(`✏️ ${it.title.slice(0, 26)} | ${shortSourceLbl(it)}`, `mov_edit_pick_${it.id}_${p}`)
   ]);
   const nav = [];
   if (p > 0) nav.push(cb('➡️ עמוד קודם', `mov_admin_edit_${p - 1}`));
@@ -349,17 +381,37 @@ function registerMoviesCommands(bot) {
     if (!isPrivate(ctx)) return;
     const type = ctx.match[1];
     const st = await getMoviesState();
-    st.wizards[String(ctx.from.id)] = { step: 'await_post', type };
+    st.wizards[String(ctx.from.id)] = { step: 'choose_format', type };
     await saveMoviesState(st);
     const w = type === 'series' ? 'הסדרה' : 'הסרט';
-    const txt =
-      `📝 *שליחת ${w} לאישור*\n\n` +
-      `אפשר לשלוח עכשיו כל אחד מהבאים:\n` +
-      `• ☁️ הודעה עם קישור לגוגל דרייב או קישור צפייה ישירה (אפשר עם תמונה)\n` +
-      `• ▶️ סרטון לצפייה ישירה ישירות בטלגרם\n` +
-      `• 📁 קובץ סרט או סדרה (MP4 / MKV וכדומה)\n\n` +
-      `💡 אם אין שם ל${w} או לקובץ, הבוט יבקש ממך לכתוב את השם לפני השליחה לאישור היוצר.`;
-    return showView(ctx, txt, [[cb('❌ ביטול', 'mov_sub_cancel')]], true);
+    const txt = `➕ *הוספת ${w} למאגר*\n\nבחר באיזו צורה תרצה להוסיף את ${w}:`;
+    const rows = [
+      [cb('🔗 קישור דרייב', `mov_sub_fmt_${type}_drive`)],
+      [cb('📁 קובץ', `mov_sub_fmt_${type}_file`)],
+      [cb('▶️ צפייה ישירה (סרטון וידאו)', `mov_sub_fmt_${type}_video`)],
+      [cb('🔙 חזרה', 'mov_submit_start'), cb('❌ ביטול', 'mov_sub_cancel')]
+    ];
+    return showView(ctx, txt, rows, true);
+  });
+
+  bot.action(/^mov_sub_fmt_(movie|series)_(drive|file|video)$/, async (ctx) => {
+    await ack(ctx);
+    if (!isPrivate(ctx)) return;
+    const type = ctx.match[1];
+    const format = ctx.match[2];
+    const st = await getMoviesState();
+    st.wizards[String(ctx.from.id)] = { step: 'await_post', type, format };
+    await saveMoviesState(st);
+    const w = type === 'series' ? 'הסדרה' : 'הסרט';
+    let guide = '';
+    if (format === 'drive') {
+      guide = `🔗 *שליחת ${w} באמצעות קישור דרייב*\n\nשלח עכשיו הודעה עם קישור לגוגל דרייב (אפשר פוסט מלא עם תמונה).\n💡 אם לא יופיע שם ל${w}, הבוט יבקש ממך לכתוב אותו.`;
+    } else if (format === 'file') {
+      guide = `📁 *שליחת ${w} כקובץ*\n\nשלח עכשיו את קובץ ${w} (MP4 / MKV וכדומה).\n💡 אם אין שם לקובץ, הבוט יבקש ממך לכתוב את שם ${w}.`;
+    } else {
+      guide = `▶️ *שליחת ${w} לצפייה ישירה (סרטון וידאו)*\n\nשלח עכשיו את סרטון הווידאו של ${w} (אפשר עם כיתוב).\n💡 אם אין שם לסרטון, הבוט יבקש ממך לכתוב את שם ${w}.`;
+    }
+    return showView(ctx, guide, [[cb('🔙 בחר פורמט אחר', `mov_sub_type_${type}`), cb('❌ ביטול', 'mov_sub_cancel')]], true);
   });
   bot.action('mov_sub_cancel', async (ctx) => {
     await ack(ctx, 'בוטל');
@@ -436,12 +488,27 @@ function registerMoviesCommands(bot) {
     const st = await getMoviesState();
     const lives = Object.values(st.liveChats);
     const liveTxt = lives.length ? lives.map((u, i) => `${i + 1}. ${u.name} (${u.username})`).join('\n') : 'אין כרגע שיחות כתיבה חיה פתוחות.';
-    const text = `👑 *ניהול מאגר סרטים וסדרות*\n\n• פריטים במאגר: *${st.items.length}*\n• ממתינים לאישור: *${Object.keys(st.pending).length}*\n\n💬 *כתיבה חיה פתוחה (${lives.length}):*\n${liveTxt}`;
+    const videoCnt = st.items.filter((i) => i.videoFileId).length;
+    const fileCnt = st.items.filter((i) => !i.videoFileId && i.documentFileId).length;
+    const linkCnt = st.items.length - videoCnt - fileCnt;
+    const text =
+      `👑 *ניהול מאגר סרטים וסדרות*\n\n` +
+      `• פריטים במאגר: *${st.items.length}* (🔗 קישור: ${linkCnt} | 📁 קובץ: ${fileCnt} | ▶️ צפייה ישירה: ${videoCnt})\n` +
+      `• ממתינים לאישור: *${Object.keys(st.pending).length}*\n\n` +
+      `💬 *כתיבה חיה פתוחה (${lives.length}):*\n${liveTxt}`;
     return showView(ctx, text, [
+      [cb('📋 רשימת המאגר (קישור / קובץ / צפייה ישירה)', 'mov_admin_list_0')],
       [cb('✏️ עריכת שם סרט או סדרה', 'mov_admin_edit_0')],
       [cb('🗑️ מחיקת סרט או סדרה מהמאגר', 'mov_admin_del_0')],
       [cb('🔙 חזרה לתפריט סרטים', 'mov_menu')]
     ], true);
+  });
+
+  bot.action(/^mov_admin_list_(\d+)$/, async (ctx) => {
+    if (!isCreator(ctx)) return ack(ctx, '⛔ ליוצר בלבד', true);
+    await ack(ctx);
+    const v = buildAdminListPage((await getMoviesState()).items, parseInt(ctx.match[1], 10) || 0);
+    return showView(ctx, v.text, v.rows, true, false);
   });
 
   bot.action(/^mov_admin_edit_(\d+)$/, async (ctx) => {
@@ -657,6 +724,13 @@ function registerMoviesCommands(bot) {
         if (!manualTitle) {
           return showView(ctx, '⚠️ השם קצר מדי. כתוב את שם הסרט או הסדרה:', [[cb('❌ ביטול', 'mov_sub_cancel')]], false, false);
         }
+        const dup = findExactDuplicate(st.items, wiz.type, manualTitle);
+        if (dup) {
+          delete st.wizards[uid];
+          await saveMoviesState(st);
+          const dupMsg = wiz.type === 'series' ? '⚠️ הסדרה נמצאת כבר במאגר.' : '⚠️ הסרט נמצא כבר במאגר.';
+          return showView(ctx, dupMsg, [[cb('👁️ צפה בפריט הקיים', `mov_view_${dup.id}`)], [cb('🎬 חזרה לתפריט סרטים', 'mov_menu')]], false, false);
+        }
         const reqId = makeId();
         const byName = `${ctx.from.first_name || ''} ${ctx.from.last_name || ''}`.trim() || 'משתמש';
         const byTag = ctx.from.username ? `@${ctx.from.username}` : 'ללא';
@@ -685,15 +759,44 @@ function registerMoviesCommands(bot) {
       }
 
       if (wiz && wiz.step === 'await_post') {
+        const fmt = wiz.format || 'any';
         const videoFileId = msg.video?.file_id || null;
         const documentFileId = msg.document?.file_id || null;
         const photoFileId = Array.isArray(msg.photo) && msg.photo.length ? msg.photo[msg.photo.length - 1].file_id : null;
+        const hasDrive = Boolean(text && DRIVE_REGEX.test(text));
         const hasUrl = Boolean(text && URL_REGEX.test(text));
 
-        if (!videoFileId && !documentFileId && !hasUrl) {
+        if (fmt === 'drive' && !hasDrive) {
           return showView(
             ctx,
-            '⚠️ יש לשלוח אחד מהבאים:\n• קישור לגוגל דרייב או קישור לצפייה ישירה (אפשר עם תמונה)\n• סרטון לצפייה ישירה ישירות בטלגרם\n• קובץ סרט או סדרה',
+            '⚠️ בחרת באפשרות "קישור דרייב". יש לשלוח הודעה עם קישור תקין של Google Drive (אפשר עם תמונה):',
+            [[cb('🔙 בחר פורמט אחר', `mov_sub_type_${wiz.type}`), cb('❌ ביטול', 'mov_sub_cancel')]],
+            false,
+            false
+          );
+        }
+        if (fmt === 'file' && !documentFileId) {
+          return showView(
+            ctx,
+            '⚠️ בחרת באפשרות "קובץ". יש לשלוח קובץ סרט או סדרה (כמסמך/קובץ בטלגרם):',
+            [[cb('🔙 בחר פורמט אחר', `mov_sub_type_${wiz.type}`), cb('❌ ביטול', 'mov_sub_cancel')]],
+            false,
+            false
+          );
+        }
+        if (fmt === 'video' && !videoFileId) {
+          return showView(
+            ctx,
+            '⚠️ בחרת באפשרות "צפייה ישירה". יש לשלוח סרטון וידאו ישירות בטלגרם:',
+            [[cb('🔙 בחר פורמט אחר', `mov_sub_type_${wiz.type}`), cb('❌ ביטול', 'mov_sub_cancel')]],
+            false,
+            false
+          );
+        }
+        if (fmt === 'any' && !videoFileId && !documentFileId && !hasUrl) {
+          return showView(
+            ctx,
+            '⚠️ יש לשלוח קישור דרייב, קובץ סרט או סרטון צפייה ישירה:',
             [[cb('❌ ביטול', 'mov_sub_cancel')]],
             false,
             false
@@ -707,6 +810,7 @@ function registerMoviesCommands(bot) {
           st.wizards[uid] = {
             step: 'await_title',
             type: wiz.type,
+            format: fmt,
             draft: { content: text, photoFileId, videoFileId, documentFileId }
           };
           await saveMoviesState(st);
@@ -718,6 +822,14 @@ function registerMoviesCommands(bot) {
             false,
             false
           );
+        }
+
+        const dup = findExactDuplicate(st.items, wiz.type, title);
+        if (dup) {
+          delete st.wizards[uid];
+          await saveMoviesState(st);
+          const dupMsg = wiz.type === 'series' ? '⚠️ הסדרה נמצאת כבר במאגר.' : '⚠️ הסרט נמצא כבר במאגר.';
+          return showView(ctx, dupMsg, [[cb('👁️ צפה בפריט הקיים', `mov_view_${dup.id}`)], [cb('🎬 חזרה לתפריט סרטים', 'mov_menu')]], false, false);
         }
 
         const reqId = makeId();
